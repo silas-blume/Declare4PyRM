@@ -15,8 +15,8 @@ glob = {'__builtins__': None}
 
 class ConstraintChecker:
 
-    def check_trace_conformance(self, trace: dict, decl_model: DeclareModel, consider_vacuity: bool = False,
-                                concept_name: str = "concept:name") -> List[CheckerResult]:
+    def check_trace_conformance(self, trace: List[dict], decl_model: DeclareModel, consider_vacuity: bool = False,
+                                concept_name: str = "concept:name", completed: bool = True) -> List[CheckerResult]:
         """
         Checks whether the constraints are fulfillment, violation, pendings, activations etc
 
@@ -28,6 +28,7 @@ class ConstraintChecker:
         Args:
             concept_name:
             concept_name:
+            completed:
         """
 
         # Set containing all constraints that raised SyntaxError in checker functions
@@ -44,7 +45,7 @@ class ConstraintChecker:
                 rules["correlation"] = constraint['condition'][1]
             rules["time"] = constraint['condition'][-1]  # time condition is always at last position
             try:
-                trace_results.append(TemplateConstraintChecker(trace, True, constraint['activities'], rules,
+                trace_results.append(TemplateConstraintChecker(trace, completed, constraint['activities'], rules,
                                                                concept_name).get_template(constraint['template'])())
             except SyntaxError:
                 # TODO: use python logger

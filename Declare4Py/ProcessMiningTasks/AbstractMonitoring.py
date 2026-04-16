@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC
+from typing import Optional
 
 from Declare4Py.ProcessMiningTasks.AbstractPMTask import AbstractPMTask
 from Declare4Py.D4PyEventLog import D4PyEventLog
@@ -18,5 +19,5 @@ Parameters
 
 class AbstractMonitoring(AbstractPMTask, ABC):
 
-    def __init__(self, log: D4PyEventLog, process_model: ProcessModel):
+    def __init__(self, log: Optional[D4PyEventLog], process_model: ProcessModel):
         super().__init__(log, process_model)

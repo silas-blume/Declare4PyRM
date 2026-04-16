@@ -109,6 +109,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.py311-base
 
 tests/multiprocessing_tut
 tests/multiprocessing_tut/*
