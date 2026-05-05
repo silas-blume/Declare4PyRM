@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import pdb
 from abc import ABC
 from datetime import timedelta
 from math import ceil
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from Declare4Py.D4PyEventLog import D4PyEventLog
 from Declare4Py.ProcessModels.DeclareModel import DeclareModel
@@ -45,8 +44,11 @@ class ConstraintChecker:
                 rules["correlation"] = constraint['condition'][1]
             rules["time"] = constraint['condition'][-1]  # time condition is always at last position
             try:
-                trace_results.append(TemplateConstraintChecker(trace, completed, constraint['activities'], rules,
-                                                               concept_name).get_template(constraint['template'])())
+                checker = TemplateConstraintChecker(trace, completed, constraint['activities'], rules, concept_name)
+                template_fn = checker.get_template(constraint['template'])
+                if template_fn is None:
+                    continue
+                trace_results.append(template_fn())
             except SyntaxError:
                 # TODO: use python logger
                 if constraint_str not in error_constraint_set:
@@ -72,9 +74,11 @@ class ConstraintChecker:
         tmp_model.constraints.append(constraint)
         tmp_model.set_constraints()
         sat_ctr = 0
+        concept_name = event_log.activity_key if event_log.activity_key is not None else "concept:name"
+        log_length = event_log.get_length()
 
         for i, trace in enumerate(event_log.get_log()):
-            trc_res = self.check_trace_conformance(trace, tmp_model, consider_vacuity, event_log.activity_key)
+            trc_res = self.check_trace_conformance(trace, tmp_model, consider_vacuity, concept_name)
             if not trc_res:  # Occurring when constraint data conditions are formatted bad
                 break
             # constraint_str, checker_res = next(iter(trc_res.items()))  # trc_res will always have only one element inside
@@ -82,25 +86,25 @@ class ConstraintChecker:
             if checker_res.state == TraceState.SATISFIED:
                 sat_ctr += 1
                 # If the constraint is already above the minimum support, return it directly
-                if sat_ctr / len(event_log.log) >= min_support:
+                if sat_ctr / log_length >= min_support:
                     return True #constraint_str
             # If there aren't enough more traces to reach the minimum support, return nothing
-            if event_log.get_length() - (i + 1) < ceil(event_log.get_length() * min_support) - sat_ctr:
+            if log_length - (i + 1) < ceil(log_length * min_support) - sat_ctr:
                 return False # None
         return False # None
 
 class TemplateConstraintChecker(ABC):
 
-    def __init__(self, traces: dict, completed: bool, activities: List[str], rules: dict,
+    def __init__(self, traces: List[dict], completed: bool, activities: List[str], rules: dict,
                  concept_name: str = "concept:name"):
         self.declare_parser_utility = DeclareModelConditionParserUtility()
-        self.traces: dict = traces
+        self.traces: List[dict] = traces
         self.completed: bool = completed
         self.activities: List[str] = activities
         self.rules: dict = rules
         self.concept_name: str = concept_name
 
-    def get_template(self, template: DeclareModelTemplate):
+    def get_template(self, template: DeclareModelTemplate) -> Optional[Callable[[], CheckerResult]]:
         """
         We have the classes with each template constraint checker and we invoke them dynamically
         and they check the result on given parameters
@@ -122,6 +126,13 @@ class TemplateConstraintChecker(ABC):
             return getattr(self, template_checker_name)
         except AttributeError:
             print(f"The checker function for template {template.templ_str} has not been implemented yet.")
+            return None
+
+    @staticmethod
+    def _require_state(state: Optional[TraceState]) -> TraceState:
+        if state is None:
+            raise RuntimeError("Internal error: checker state was not resolved.")
+        return state
 
     def mpChoice(self) -> CheckerResult:
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -142,7 +153,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     def mpExclusiveChoice(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -170,7 +181,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     """
         mp-existence constraint checker
@@ -195,7 +206,7 @@ class TemplateConstraintChecker(ABC):
         elif num_activations >= n:
             state = TraceState.SATISFIED
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     """
         mp-absence constraint checker
@@ -223,7 +234,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     """
         mp-init constraint checker
@@ -240,7 +251,7 @@ class TemplateConstraintChecker(ABC):
                 state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     """
         mp-init constraint checker
@@ -257,7 +268,7 @@ class TemplateConstraintChecker(ABC):
                 state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     """
         mp-exactly constraint checker
@@ -283,7 +294,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
-                             state=state)
+                             state=self._require_state(state))
 
     # mp-responded-existence constraint checker
     # Description:
@@ -342,7 +353,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     def mpResponse(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -391,7 +402,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     # mp-alternate-response constraint checker
     # Description:
@@ -444,7 +455,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     def mpChainResponse(self):
         """
@@ -498,7 +509,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     def mpPrecedence(self):
         """
@@ -548,7 +559,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations, num_pendings=None,
-                             num_activations=num_activations, state=state)
+                             num_activations=num_activations, state=self._require_state(state))
 
     def mpAlternatePrecedence(self):
         """
@@ -594,7 +605,7 @@ class TemplateConstraintChecker(ABC):
         elif self.completed and num_violations == 0:
             state = TraceState.SATISFIED
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations, num_pendings=None,
-                             num_activations=num_activations, state=state)
+                             num_activations=num_activations, state=self._require_state(state))
 
     def mpChainPrecedence(self):
         """
@@ -640,7 +651,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations, num_pendings=None,
-                             num_activations=num_activations, state=state)
+                             num_activations=num_activations, state=self._require_state(state))
 
     def mpNotRespondedExistence(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -691,7 +702,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     def mpNotResponse(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -738,7 +749,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
     def mpNotPrecedence(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -782,7 +793,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations, num_pendings=None,
-                             num_activations=num_activations, state=state)
+                             num_activations=num_activations, state=self._require_state(state))
 
     def mpNotChainPrecedence(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -822,7 +833,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations, num_pendings=None,
-                             num_activations=num_activations, state=state)
+                             num_activations=num_activations, state=self._require_state(state))
 
     def mpNotChainResponse(self):
         activation_rules = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
@@ -867,7 +878,7 @@ class TemplateConstraintChecker(ABC):
             state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
-                             num_pendings=num_pendings, num_activations=num_activations, state=state)
+                             num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
 
 
 class CheckerResult:
