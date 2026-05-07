@@ -97,7 +97,7 @@ class DeclareModelTemplate(str, Enum):
     NOT_RESPONDED_EXISTENCE = "Not Responded Existence", True, True, False, False, False, False
     NOT_RESPONSE = "Not Response", True, True, False, False, False, False
     NOT_PRECEDENCE = "Not Precedence", True, True, False, False, False, True
-    NOT_CHAIN_RESPONSE = "Not Chain Response", True, True, False, False, False, True
+    NOT_CHAIN_RESPONSE = "Not Chain Response", True, True, False, False, False, False
     NOT_CHAIN_PRECEDENCE = "Not Chain Precedence", True, True, False, False, False, True
 
     @classmethod
@@ -238,71 +238,108 @@ class DeclareModelConditionParserUtility:
             cond = cond.strip()
             if cond == "":
                 return "True"
-            # List containing translations from decl format to python
+
+            number_re = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$")
+            scope_ref_re = re.compile(r'^[AaTt]\.[A-Za-z0-9_:.?\-]+$')
+
+            def _scope_ref_expr(token: str) -> str:
+                scope = token[0]
+                attr = token[2:]
+                return f'("{attr}" in {scope} and {scope}["{attr}"])'
+
+            def _literal_expr(raw: str) -> str:
+                value = raw.strip()
+                if value == "":
+                    return '""'
+                if scope_ref_re.match(value):
+                    return _scope_ref_expr(value)
+                low = value.lower()
+                if low == "true":
+                    return "True"
+                if low == "false":
+                    return "False"
+                if low == "none":
+                    return "None"
+                if number_re.match(value):
+                    return value
+                if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
+                    return value
+                return f'"{value}"'
+
+            def _pop_next_word(text: str) -> tuple[str, str]:
+                next_word = re.split(r'[\s()]+', text)[0]
+                return next_word, text[len(next_word):].lstrip()
+
+            def _at_boolean_boundary(text: str) -> bool:
+                low = text.lower()
+                return text.startswith(')') or low.startswith('and') or low.startswith('or')
+
+            def _consume_until_boolean_boundary(text: str) -> tuple[str, str]:
+                words = []
+                while text and not _at_boolean_boundary(text):
+                    word, text = _pop_next_word(text)
+                    words.append(word)
+                return " ".join(words), text
+
+            def _consume_enum_values(text: str) -> tuple[str, str]:
+                end_idx = text.find(')')
+                enum_set = re.split(r',\s+', text[:end_idx])
+                enum_set = [x.strip() for x in enum_set]
+                enum_expr = ' "' + '", "'.join(enum_set) + '"'
+                return enum_expr, text[end_idx:].lstrip()
+
+            def _normalize_same_different_attr(raw_attr: str) -> str:
+                attr = raw_attr.strip()
+                if attr.lower().startswith("a.") or attr.lower().startswith("t."):
+                    return attr[2:]
+                return attr
+
             py_cond, fill_enum_set = ("", False)
             while cond:
                 if cond.startswith("(") or cond.startswith(")"):
                     py_cond = py_cond + " " + cond[0]
                     cond = cond[1:].lstrip()
                     fill_enum_set = py_cond.endswith(" in (")
-                else:
-                    if not fill_enum_set:
-                        next_word = re.split(r'[\s()]+', cond)[0]
-                        cond = cond[len(next_word):].lstrip()
-                        if re.match(r'^[AaTt]\.', next_word):  # A. conditions
-                            py_cond = py_cond + " " + '"' + next_word[2:] + '" in ' + next_word[0] \
-                                      + " and " + next_word[0] + '["' + next_word[2:] + '"]'
-                        elif next_word.lower() == "is":
-                            if cond.lower().startswith("not"):
-                                cond = cond[3:].lstrip()
-                                py_cond = py_cond + " !="
-                            else:
-                                py_cond = py_cond + " =="
-                            tmp = []
-                            while cond and not (cond.startswith(')') or cond.lower().startswith('and')
-                                                or cond.lower().startswith('or')):
-                                w = re.split(r'[\s()]+', cond)[0]
-                                cond = cond[len(w):].lstrip()
-                                tmp.append(w)
-                            attr = " ".join(tmp)
-                            py_cond += ' "' + attr + '"'
-                        elif next_word == "=":
-                            py_cond = py_cond + " =="
-                        elif next_word.lower() == "and" or next_word.lower() == "or":
-                            py_cond = py_cond + " " + next_word.lower()
-                        elif next_word.lower() == "same":
-                            tmp = []
-                            while cond and not (cond.startswith(')') or cond.lower().startswith('and')
-                                                or cond.lower().startswith('or')):
-                                w = re.split(r'[\s()]+', cond)[0]
-                                cond = cond[len(w):].lstrip()
-                                tmp.append(w)
-                            attr = " ".join(tmp)
-                            py_cond = py_cond + " " + attr + " in A and " + attr + " in T " \
-                                      + 'and A["' + attr + '"] == T["' + attr + '"]'
-                        elif next_word.lower() == "different":
-                            tmp = []
-                            while cond and not (cond.startswith(')') or cond.lower().startswith('and')
-                                                or cond.lower().startswith('or')):
-                                w = re.split(r'[\s()]+', cond)[0]
-                                cond = cond[len(w):].lstrip()
-                                tmp.append(w)
-                            attr = " ".join(tmp)
-                            py_cond = py_cond + " " + attr + " in A and " + attr + " in T " \
-                                      + 'and A["' + attr + '"] != T["' + attr + '"]'
-                        elif next_word.lower() == "true":
-                            py_cond = py_cond + " True"
-                        elif next_word.lower() == "false":
-                            py_cond = py_cond + " False"
-                        else:
-                            py_cond = py_cond + " " + next_word
-                    else:
-                        end_idx = cond.find(')')
-                        enum_set = re.split(r',\s+', cond[:end_idx])
-                        enum_set = [x.strip() for x in enum_set]
+                    continue
 
-                        py_cond = py_cond + ' "' + '", "'.join(enum_set) + '"'
-                        cond = cond[end_idx:].lstrip()
+                if not fill_enum_set:
+                    next_word, cond = _pop_next_word(cond)
+                    next_word_low = next_word.lower()
+
+                    if scope_ref_re.match(next_word):
+                        py_cond = py_cond + " " + _scope_ref_expr(next_word)
+                    elif next_word_low == "is":
+                        if cond.lower().startswith("not "):
+                            cond = cond[4:].lstrip()
+                            py_cond = py_cond + " !="
+                        elif cond.lower().startswith("not"):
+                            cond = cond[3:].lstrip()
+                            py_cond = py_cond + " !="
+                        else:
+                            py_cond = py_cond + " =="
+                        rhs, cond = _consume_until_boolean_boundary(cond)
+                        py_cond += " " + _literal_expr(rhs)
+                    elif next_word == "=":
+                        py_cond = py_cond + " =="
+                    elif next_word_low in ("and", "or", "not"):
+                        py_cond = py_cond + " " + next_word_low
+                    elif next_word_low == "same":
+                        attr_raw, cond = _consume_until_boolean_boundary(cond)
+                        attr = _normalize_same_different_attr(attr_raw)
+                        py_cond = py_cond + f' "{attr}" in A and "{attr}" in T and A["{attr}"] == T["{attr}"]'
+                    elif next_word_low == "different":
+                        attr_raw, cond = _consume_until_boolean_boundary(cond)
+                        attr = _normalize_same_different_attr(attr_raw)
+                        py_cond = py_cond + f' "{attr}" in A and "{attr}" in T and A["{attr}"] != T["{attr}"]'
+                    elif next_word_low == "true":
+                        py_cond = py_cond + " True"
+                    elif next_word_low == "false":
+                        py_cond = py_cond + " False"
+                    else:
+                        py_cond = py_cond + " " + next_word
+                else:
+                    enum_expr, cond = _consume_enum_values(cond)
+                    py_cond = py_cond + enum_expr
 
             return py_cond.strip()
         except Exception:
