@@ -3,16 +3,26 @@ from __future__ import annotations
 from abc import ABC
 from datetime import timedelta
 from math import ceil
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from Declare4Py.D4PyEventLog import D4PyEventLog
 from Declare4Py.ProcessModels.DeclareModel import DeclareModel
 from Declare4Py.ProcessModels.DeclareModel import DeclareModelConditionParserUtility, DeclareModelTemplate
 from Declare4Py.Utils.Declare.TraceStates import TraceState
-glob = {'__builtins__': None}
+from Declare4Py.Utils.Declare.predicate_loader import DataPredicate, resolve_predicates
 
 
 class ConstraintChecker:
+
+    def __init__(
+        self,
+        predicate_file_path: Optional[str] = None,
+        predicate_functions: Optional[Dict[str, DataPredicate]] = None,
+    ):
+        self._predicate_functions: Dict[str, DataPredicate] = resolve_predicates(
+            predicate_file_path=predicate_file_path,
+            predicate_functions=predicate_functions,
+        )
 
     def check_trace_conformance(self, trace: List[dict], decl_model: DeclareModel, consider_vacuity: bool = False,
                                 concept_name: str = "concept:name", completed: bool = True) -> List[CheckerResult]:
@@ -44,7 +54,14 @@ class ConstraintChecker:
                 rules["correlation"] = constraint['condition'][1]
             rules["time"] = constraint['condition'][-1]  # time condition is always at last position
             try:
-                checker = TemplateConstraintChecker(trace, completed, constraint['activities'], rules, concept_name)
+                checker = TemplateConstraintChecker(
+                    trace,
+                    completed,
+                    constraint['activities'],
+                    rules,
+                    concept_name,
+                    self._predicate_functions,
+                )
                 template_fn = checker.get_template(constraint['template'])
                 if template_fn is None:
                     continue
@@ -96,13 +113,17 @@ class ConstraintChecker:
 class TemplateConstraintChecker(ABC):
 
     def __init__(self, traces: List[dict], completed: bool, activities: List[str], rules: dict,
-                 concept_name: str = "concept:name"):
+                 concept_name: str = "concept:name",
+                 predicate_functions: Optional[Dict[str, DataPredicate]] = None):
         self.declare_parser_utility = DeclareModelConditionParserUtility()
         self.traces: List[dict] = traces
         self.completed: bool = completed
         self.activities: List[str] = activities
         self.rules: dict = rules
         self.concept_name: str = concept_name
+        self._eval_globals: Dict[str, object] = {'__builtins__': None}
+        if predicate_functions:
+            self._eval_globals.update(predicate_functions)
 
     def get_template(self, template: DeclareModelTemplate) -> Optional[Callable[[], CheckerResult]]:
         """
@@ -141,7 +162,7 @@ class TemplateConstraintChecker(ABC):
         for A in self.traces:
             if A[self.concept_name] == self.activities[0] or A[self.concept_name] == self.activities[1]:
                 locl = {'A': A, 'T': self.traces[0], 'timedelta': timedelta, 'abs': abs, 'float': float}
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     a_or_b_occurs = True
                     break
         state = None
@@ -163,10 +184,10 @@ class TemplateConstraintChecker(ABC):
         for A in self.traces:
             locl = {'A': A, 'T': self.traces[0], 'timedelta': timedelta, 'abs': abs, 'float': float}
             if not a_occurs and A[self.concept_name] == self.activities[0]:
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     a_occurs = True
             if not b_occurs and A[self.concept_name] == self.activities[1]:
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     b_occurs = True
             if a_occurs and b_occurs:
                 break
@@ -195,7 +216,7 @@ class TemplateConstraintChecker(ABC):
         for A in self.traces:
             if A[self.concept_name] == self.activities[0]:
                 locl = {'A': A, 'T': self.traces[0], 'timedelta': timedelta, 'abs': abs, 'float': float}
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     num_activations += 1
         n = self.rules["n"]
         state = None
@@ -221,7 +242,7 @@ class TemplateConstraintChecker(ABC):
         for A in self.traces:
             if A[self.concept_name] == self.activities[0]:
                 locl = {'A': A, 'T': self.traces[0], 'timedelta': timedelta, 'abs': abs, 'float': float}
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     num_activations += 1
 
         n = self.rules["n"]
@@ -247,7 +268,7 @@ class TemplateConstraintChecker(ABC):
         state = TraceState.VIOLATED
         if self.traces[0][self.concept_name] == self.activities[0]:
             locl = {'A': self.traces[0]}
-            if eval(activation_rules, glob, locl):
+            if eval(activation_rules, self._eval_globals, locl):
                 state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
@@ -264,7 +285,7 @@ class TemplateConstraintChecker(ABC):
         state = TraceState.VIOLATED
         if self.traces[-1][self.concept_name] == self.activities[0]:
             locl = {'A': self.traces[-1]}
-            if eval(activation_rules, glob, locl):
+            if eval(activation_rules, self._eval_globals, locl):
                 state = TraceState.SATISFIED
 
         return CheckerResult(num_fulfillments=None, num_violations=None, num_pendings=None, num_activations=None,
@@ -280,7 +301,7 @@ class TemplateConstraintChecker(ABC):
         for A in self.traces:
             if A[self.concept_name] == self.activities[0]:
                 locl = {'A': A, 'T': self.traces[0], 'timedelta': timedelta, 'abs': abs, 'float': float}
-                if eval(activation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     num_activations += 1
         n = self.rules["n"]
         state = None
@@ -315,7 +336,7 @@ class TemplateConstraintChecker(ABC):
         for event in self.traces:
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     pendings.append(event)
 
         for event in self.traces:
@@ -325,7 +346,7 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 for A in reversed(pendings):
                     locl = {'A': A, 'T': event, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                    if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                    if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                         pendings.remove(A)
                         num_fulfillments += 1
 
@@ -368,13 +389,13 @@ class TemplateConstraintChecker(ABC):
         for event in self.traces:
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     pendings.append(event)
 
             if pendings and event[self.concept_name] == self.activities[1]:
                 for A in reversed(pendings):
                     locl = {'A': A, 'T': event, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                    if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                    if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                         pendings.remove(A)
                         num_fulfillments += 1
 
@@ -423,13 +444,13 @@ class TemplateConstraintChecker(ABC):
         for event in self.traces:
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     pending = event
                     num_activations += 1
 
             if event[self.concept_name] == self.activities[1] and pending is not None:
                 locl = {'A': pending, 'T': event, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                     pending = None
                     num_fulfillments += 1
 
@@ -477,14 +498,14 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     if index < len(self.traces) - 1:
                         if self.traces[index + 1][self.concept_name] == self.activities[1]:
                             locl = {'A': event, 'T': self.traces[index + 1], 'timedelta': timedelta, 'abs': abs,
                                     'float': float}
-                            if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                            if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                                 num_fulfillments += 1
                     else:
                         if not self.completed:
@@ -533,12 +554,12 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     for T in Ts:
                         locl = {'A': event, 'T': T, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                        if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                        if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                             num_fulfillments += 1
                             break
 
@@ -582,11 +603,11 @@ class TemplateConstraintChecker(ABC):
 
             if event[self.concept_name] == self.activities[1]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
                     for T in Ts:
                         locl = {'A': event, 'T': T, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                        if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                        if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                             num_fulfillments += 1
                             break
                     Ts = []
@@ -625,13 +646,13 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     if index != 0 and self.traces[index - 1][self.concept_name] == self.activities[0]:
                         locl = {'A': event, 'T': self.traces[index - 1], 'timedelta': timedelta, 'abs': abs,
                                 'float': float}
-                        if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                        if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                             num_fulfillments += 1
 
         num_violations = num_activations - num_fulfillments
@@ -666,7 +687,7 @@ class TemplateConstraintChecker(ABC):
         for event in self.traces:
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     pendings.append(event)
 
         for event in self.traces:
@@ -676,7 +697,7 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 for A in reversed(pendings):
                     locl = {'A': A, 'T': event, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                    if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                    if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                         pendings.remove(A)
                         num_violations += 1
 
@@ -717,13 +738,13 @@ class TemplateConstraintChecker(ABC):
         for event in self.traces:
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     pendings.append(event)
 
             if pendings and event[self.concept_name] == self.activities[1]:
                 for A in reversed(pendings):
                     locl = {'A': A, 'T': event, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                    if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                    if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                         pendings.remove(A)
                         num_violations += 1
 
@@ -767,12 +788,12 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     for T in Ts:
                         locl = {'A': event, 'T': T, 'timedelta': timedelta, 'abs': abs, 'float': float}
-                        if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                        if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                             num_violations += 1
                             break
 
@@ -807,13 +828,13 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[1]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     if index != 0 and self.traces[index - 1][self.concept_name] == self.activities[0]:
                         locl = {'A': event, 'T': self.traces[index - 1], 'timedelta': timedelta, 'abs': abs,
                                 'float': float}
-                        if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                        if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                             num_violations += 1
 
         num_fulfillments = num_activations - num_violations
@@ -848,14 +869,14 @@ class TemplateConstraintChecker(ABC):
             if event[self.concept_name] == self.activities[0]:
                 locl = {'A': event}
 
-                if eval(activation_rules, glob, locl):
+                if eval(activation_rules, self._eval_globals, locl):
                     num_activations += 1
 
                     if index < len(self.traces) - 1:
                         if self.traces[index + 1][self.concept_name] == self.activities[1]:
                             locl = {'A': event, 'T': self.traces[index + 1], 'timedelta': timedelta, 'abs': abs,
                                     'float': float}
-                            if eval(correlation_rules, glob, locl) and eval(time_rule, glob, locl):
+                            if eval(correlation_rules, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
                                 num_violations += 1
                     else:
                         if not self.completed:

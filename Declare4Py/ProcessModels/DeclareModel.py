@@ -240,7 +240,9 @@ class DeclareModelConditionParserUtility:
                 return "True"
 
             number_re = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$")
+            identifier_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
             scope_ref_re = re.compile(r'^[AaTt]\.[A-Za-z0-9_:.?\-]+$')
+            reserved_identifiers = {"a", "t", "timedelta", "abs", "float", "true", "false", "none"}
 
             def _scope_ref_expr(token: str) -> str:
                 scope = token[0]
@@ -267,7 +269,9 @@ class DeclareModelConditionParserUtility:
                 return f'"{value}"'
 
             def _pop_next_word(text: str) -> tuple[str, str]:
-                next_word = re.split(r'[\s()]+', text)[0]
+                # Include commas as separators so scoped refs inside predicate
+                # calls are parsed as plain tokens (e.g. A.target in fn(A.target, T.x)).
+                next_word = re.split(r'[\s(),]+', text)[0]
                 return next_word, text[len(next_word):].lstrip()
 
             def _at_boolean_boundary(text: str) -> bool:
@@ -296,6 +300,11 @@ class DeclareModelConditionParserUtility:
 
             py_cond, fill_enum_set = ("", False)
             while cond:
+                if cond.startswith(","):
+                    py_cond = py_cond + ","
+                    cond = cond[1:].lstrip()
+                    continue
+
                 if cond.startswith("(") or cond.startswith(")"):
                     py_cond = py_cond + " " + cond[0]
                     cond = cond[1:].lstrip()
@@ -335,6 +344,14 @@ class DeclareModelConditionParserUtility:
                         py_cond = py_cond + " True"
                     elif next_word_low == "false":
                         py_cond = py_cond + " False"
+                    elif identifier_re.match(next_word):
+                        # Backward-compatible shorthand: unscoped bare identifiers
+                        # refer to activation event attributes (e.g. filter_harmful(command)).
+                        # Keep function names (followed by '(') and reserved identifiers untouched.
+                        if cond.startswith("(") or next_word_low in reserved_identifiers:
+                            py_cond = py_cond + " " + next_word
+                        else:
+                            py_cond = py_cond + " " + _scope_ref_expr(f"A.{next_word}")
                     else:
                         py_cond = py_cond + " " + next_word
                 else:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
 from Declare4Py.ProcessModels.DeclareModel import (
     DeclareModel,
@@ -10,6 +10,7 @@ from Declare4Py.ProcessModels.DeclareModel import (
 )
 from Declare4Py.Utils.Declare.TraceStates import TraceState
 from Declare4Py.Utils.Declare.Checkers import CheckerResult, ConstraintChecker
+from Declare4Py.Utils.Declare.predicate_loader import DataPredicate
 
 _SAFE_GLOBALS = {"__builtins__": None}
 
@@ -21,7 +22,11 @@ class Z3RuntimeBackend:
     formulas and aggregated through SMT arithmetic.
     """
 
-    def __init__(self, consider_vacuity: bool = False):
+    def __init__(
+        self,
+        consider_vacuity: bool = False,
+        predicate_functions: Optional[Dict[str, DataPredicate]] = None,
+    ):
         try:
             import z3  # type: ignore
         except ImportError as exc:
@@ -29,7 +34,12 @@ class Z3RuntimeBackend:
 
         self.z3 = z3
         self.consider_vacuity = consider_vacuity
-        self._fallback_checker = ConstraintChecker()
+        self._predicate_functions: Dict[str, DataPredicate] = dict(predicate_functions or {})
+        self._safe_globals: Dict[str, object] = dict(_SAFE_GLOBALS)
+        if self._predicate_functions:
+            self._safe_globals.update(self._predicate_functions)
+
+        self._fallback_checker = ConstraintChecker(predicate_functions=self._predicate_functions)
         self._cond_parser = DeclareModelConditionParserUtility()
 
         self._dispatch = {
@@ -244,7 +254,7 @@ class Z3RuntimeBackend:
 
     def _activation_holds(self, event: dict, activation_rule: str) -> bool:
         locl = {"A": event}
-        return bool(eval(activation_rule, _SAFE_GLOBALS, locl))
+        return bool(eval(activation_rule, self._safe_globals, locl))
 
     def _activation_holds_with_time(self, event: dict, activation_rule: str, time_rule: str,
                                     ref_event: dict | None) -> bool:
@@ -253,7 +263,7 @@ class Z3RuntimeBackend:
         if ref_event is None:
             return False
         locl = {"A": event, "T": ref_event, "timedelta": timedelta, "abs": abs, "float": float}
-        return bool(eval(time_rule, _SAFE_GLOBALS, locl))
+        return bool(eval(time_rule, self._safe_globals, locl))
 
     def _pair_holds(self, activation_event: dict, target_event: dict,
                     correlation_rule: str, time_rule: str) -> bool:
@@ -264,7 +274,7 @@ class Z3RuntimeBackend:
             "abs": abs,
             "float": float,
         }
-        return bool(eval(correlation_rule, _SAFE_GLOBALS, locl) and eval(time_rule, _SAFE_GLOBALS, locl))
+        return bool(eval(correlation_rule, self._safe_globals, locl) and eval(time_rule, self._safe_globals, locl))
 
     @staticmethod
     def _as_result(num_fulfillments: int | None, num_violations: int | None,

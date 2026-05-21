@@ -9,6 +9,7 @@ from Declare4Py.ProcessMiningTasks.Monitoring.RuntimeMonitoringResultsBrowser im
 from Declare4Py.ProcessMiningTasks.Monitoring.Z3RuntimeBackend import Z3RuntimeBackend
 from Declare4Py.ProcessModels.DeclareModel import DeclareModel
 from Declare4Py.Utils.Declare.Checkers import CheckerResult, ConstraintChecker
+from Declare4Py.Utils.Declare.predicate_loader import DataPredicate, resolve_predicates
 
 ConflictExplanation = dict[str, Any]
 
@@ -21,13 +22,18 @@ class MPDeclareRuntimeMonitor(AbstractMonitoring):
     """
 
     def __init__(self, declare_model: DeclareModel, consider_vacuity: bool = False,
-                 backend: str = "python", rum_preprocessing: bool = False):
+                 backend: str = "python", rum_preprocessing: bool = False,
+                 predicate_file_path: Optional[str] = None):
         super().__init__(None, declare_model)
         self.consider_vacuity = consider_vacuity
         self.backend = backend.lower().strip()
         self.rum_preprocessing = rum_preprocessing
 
-        self._checker = ConstraintChecker()
+        self._predicate_functions: Dict[str, DataPredicate] = resolve_predicates(
+            predicate_file_path=predicate_file_path,
+        )
+
+        self._checker = ConstraintChecker(predicate_functions=self._predicate_functions)
         self._preprocessor = RUMModelPreprocessor()
         self._restore_map: Dict[str, str] = {}
 
@@ -38,7 +44,10 @@ class MPDeclareRuntimeMonitor(AbstractMonitoring):
 
         self._z3_backend: Optional[Z3RuntimeBackend] = None
         if self.backend == "z3":
-            self._z3_backend = Z3RuntimeBackend(consider_vacuity=consider_vacuity)
+            self._z3_backend = Z3RuntimeBackend(
+                consider_vacuity=consider_vacuity,
+                predicate_functions=self._predicate_functions,
+            )
         elif self.backend != "python":
             raise RuntimeError("Unsupported backend. Allowed values are 'python' and 'z3'.")
 
