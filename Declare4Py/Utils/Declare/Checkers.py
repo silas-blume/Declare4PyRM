@@ -142,7 +142,7 @@ class TemplateConstraintChecker(ABC):
 
         """
 
-        template_checker_name = f"mp{template.templ_str.replace(' ', '')}"
+        template_checker_name = f"mp{template.templ_str.replace(' ', '').replace('-', '')}"
         try:
             return getattr(self, template_checker_name)
         except AttributeError:
@@ -900,6 +900,158 @@ class TemplateConstraintChecker(ABC):
 
         return CheckerResult(num_fulfillments=num_fulfillments, num_violations=num_violations,
                              num_pendings=num_pendings, num_activations=num_activations, state=self._require_state(state))
+
+    # --- Composite / shortcut templates ---
+
+    @staticmethod
+    def _combine_states_and(s1: TraceState, s2: TraceState) -> TraceState:
+        """Return the worse of two states (AND semantics)."""
+        _PRIORITY = {
+            TraceState.VIOLATED: 0,
+            TraceState.POSSIBLY_VIOLATED: 1,
+            TraceState.POSSIBLY_SATISFIED: 2,
+            TraceState.SATISFIED: 3,
+        }
+        return s1 if _PRIORITY[s1] <= _PRIORITY[s2] else s2
+
+    def mpSuccession(self):
+        """Succession[A,B] = Response[A,B] AND Precedence[A,B].
+
+        For shortcut templates, rules["correlation"] holds the second
+        activation condition (condB), not a correlation condition.
+        """
+        orig_act = self.rules["activation"]
+        orig_corr = self.rules["correlation"]
+
+        # Response[A,B]: activation=condA, no correlation
+        self.rules["correlation"] = ""
+        r_response = self.mpResponse()
+
+        # Precedence[A,B]: activation=condB, no correlation
+        self.rules["activation"] = orig_corr
+        self.rules["correlation"] = ""
+        r_precedence = self.mpPrecedence()
+
+        self.rules["activation"] = orig_act
+        self.rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_response.state, r_precedence.state)
+        return CheckerResult(None, None, None, None, state)
+
+    def mpCoExistence(self):
+        """Co-Existence[A,B] = RespondedExistence[A,B] AND RespondedExistence[B,A]."""
+        orig_act = self.rules["activation"]
+        orig_corr = self.rules["correlation"]
+        orig_activities = self.activities
+
+        # RespondedExistence[A,B]: activation=condA, no correlation
+        self.rules["correlation"] = ""
+        r1 = self.mpRespondedExistence()
+
+        # RespondedExistence[B,A]: activation=condB, no correlation, swapped activities
+        self.rules["activation"] = orig_corr
+        self.activities = [orig_activities[1], orig_activities[0]]
+        r2 = self.mpRespondedExistence()
+
+        self.rules["activation"] = orig_act
+        self.rules["correlation"] = orig_corr
+        self.activities = orig_activities
+
+        state = self._combine_states_and(r1.state, r2.state)
+        return CheckerResult(None, None, None, None, state)
+
+    def mpAlternateSuccession(self):
+        """Alternate Succession[A,B] = Alternate Response[A,B] AND Alternate Precedence[A,B]."""
+        orig_act = self.rules["activation"]
+        orig_corr = self.rules["correlation"]
+
+        self.rules["correlation"] = ""
+        r_response = self.mpAlternateResponse()
+
+        self.rules["activation"] = orig_corr
+        self.rules["correlation"] = ""
+        r_precedence = self.mpAlternatePrecedence()
+
+        self.rules["activation"] = orig_act
+        self.rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_response.state, r_precedence.state)
+        return CheckerResult(None, None, None, None, state)
+
+    def mpChainSuccession(self):
+        """Chain Succession[A,B] = Chain Response[A,B] AND Chain Precedence[A,B]."""
+        orig_act = self.rules["activation"]
+        orig_corr = self.rules["correlation"]
+
+        self.rules["correlation"] = ""
+        r_response = self.mpChainResponse()
+
+        self.rules["activation"] = orig_corr
+        self.rules["correlation"] = ""
+        r_precedence = self.mpChainPrecedence()
+
+        self.rules["activation"] = orig_act
+        self.rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_response.state, r_precedence.state)
+        return CheckerResult(None, None, None, None, state)
+
+    def mpNotSuccession(self):
+        """Not Succession[A,B] = Not Response[A,B] (if A occurs, B must not follow)."""
+        orig_corr = self.rules["correlation"]
+        self.rules["correlation"] = ""
+        result = self.mpNotResponse()
+        self.rules["correlation"] = orig_corr
+        return result
+
+    def mpNotCoExistence(self):
+        """Not Co-Existence[A,B] = mutual exclusion: A and B cannot both occur.
+
+        Implemented directly rather than composing NotRespondedExistence sub-calls,
+        because the sub-checker vacuity handling does not match composite semantics.
+        """
+        activation_rules_a = self.declare_parser_utility.parse_data_cond(self.rules["activation"])
+        activation_rules_b = self.declare_parser_utility.parse_data_cond(self.rules["correlation"])
+        time_rule = self.declare_parser_utility.parse_time_cond(self.rules["time"])
+
+        a_occurs = False
+        b_occurs = False
+        ref_event = self.traces[0] if self.traces else None
+
+        for event in self.traces:
+            if not a_occurs and event[self.concept_name] == self.activities[0]:
+                locl = {'A': event, 'T': ref_event, 'timedelta': timedelta, 'abs': abs, 'float': float}
+                if eval(activation_rules_a, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
+                    a_occurs = True
+            if not b_occurs and event[self.concept_name] == self.activities[1]:
+                locl = {'A': event, 'T': ref_event, 'timedelta': timedelta, 'abs': abs, 'float': float}
+                if eval(activation_rules_b, self._eval_globals, locl) and eval(time_rule, self._eval_globals, locl):
+                    b_occurs = True
+            if a_occurs and b_occurs:
+                break
+
+        num_activations = (1 if a_occurs else 0) + (1 if b_occurs else 0)
+        vacuous_satisfaction = self.rules["vacuous_satisfaction"]
+        state = None
+
+        if not vacuous_satisfaction and num_activations == 0:
+            state = TraceState.VIOLATED if self.completed else TraceState.POSSIBLY_VIOLATED
+        elif a_occurs and b_occurs:
+            state = TraceState.VIOLATED
+        elif not self.completed:
+            state = TraceState.POSSIBLY_SATISFIED
+        else:
+            state = TraceState.SATISFIED
+
+        return CheckerResult(None, None, None, num_activations, self._require_state(state))
+
+    def mpNotChainSuccession(self):
+        """Not Chain Succession[A,B] = Not Chain Response[A,B]."""
+        orig_corr = self.rules["correlation"]
+        self.rules["correlation"] = ""
+        result = self.mpNotChainResponse()
+        self.rules["correlation"] = orig_corr
+        return result
 
 
 class CheckerResult:

@@ -62,6 +62,13 @@ class Z3RuntimeBackend:
             DeclareModelTemplate.NOT_PRECEDENCE.templ_str: self._check_not_precedence,
             DeclareModelTemplate.NOT_CHAIN_PRECEDENCE.templ_str: self._check_not_chain_precedence,
             DeclareModelTemplate.NOT_CHAIN_RESPONSE.templ_str: self._check_not_chain_response,
+            DeclareModelTemplate.SUCCESSION.templ_str: self._check_succession,
+            DeclareModelTemplate.CO_EXISTENCE.templ_str: self._check_co_existence,
+            DeclareModelTemplate.ALTERNATE_SUCCESSION.templ_str: self._check_alternate_succession,
+            DeclareModelTemplate.CHAIN_SUCCESSION.templ_str: self._check_chain_succession,
+            DeclareModelTemplate.NOT_SUCCESSION.templ_str: self._check_not_succession,
+            DeclareModelTemplate.NOT_CO_EXISTENCE.templ_str: self._check_not_co_existence,
+            DeclareModelTemplate.NOT_CHAIN_SUCCESSION.templ_str: self._check_not_chain_succession,
         }
 
     def evaluate_trace(self, trace: list, model: DeclareModel, concept_name: str,
@@ -789,6 +796,167 @@ class Z3RuntimeBackend:
 
         return self._as_result(num_fulfillments, num_violations, num_pendings, num_activations, state)
 
+    # --- Composite / shortcut templates ---
+
+    @staticmethod
+    def _combine_states_and(s1: TraceState, s2: TraceState) -> TraceState:
+        """Return the worse of two states (AND semantics)."""
+        _PRIORITY = {
+            TraceState.VIOLATED: 0,
+            TraceState.POSSIBLY_VIOLATED: 1,
+            TraceState.POSSIBLY_SATISFIED: 2,
+            TraceState.SATISFIED: 3,
+        }
+        return s1 if _PRIORITY[s1] <= _PRIORITY[s2] else s2
+
+    def _check_succession(self, trace: list, constraint: dict, rules: dict,
+                          concept_name: str, completed: bool) -> CheckerResult:
+        """Succession = Response AND Precedence."""
+        orig_act = rules["activation"]
+        orig_corr = rules.get("correlation", "True")
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        r_resp = self._check_response(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_corr
+        rules["correlation"] = no_corr
+        r_prec = self._check_precedence(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_act
+        rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_resp.state, r_prec.state)
+        total_act = (r_resp.num_activations or 0) + (r_prec.num_activations or 0)
+        return self._as_result(None, None, None, total_act or None, state)
+
+    def _check_co_existence(self, trace: list, constraint: dict, rules: dict,
+                            concept_name: str, completed: bool) -> CheckerResult:
+        """Co-Existence = RespondedExistence[A,B] AND RespondedExistence[B,A]."""
+        orig_act = rules["activation"]
+        orig_corr = rules.get("correlation", "True")
+        orig_activities = constraint["activities"]
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        r1 = self._check_responded_existence(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_corr
+        constraint["activities"] = [orig_activities[1], orig_activities[0]]
+        r2 = self._check_responded_existence(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_act
+        rules["correlation"] = orig_corr
+        constraint["activities"] = orig_activities
+
+        state = self._combine_states_and(r1.state, r2.state)
+        total_act = (r1.num_activations or 0) + (r2.num_activations or 0)
+        return self._as_result(None, None, None, total_act or None, state)
+
+    def _check_alternate_succession(self, trace: list, constraint: dict, rules: dict,
+                                    concept_name: str, completed: bool) -> CheckerResult:
+        """Alternate Succession = Alternate Response AND Alternate Precedence."""
+        orig_act = rules["activation"]
+        orig_corr = rules.get("correlation", "True")
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        r_resp = self._check_alternate_response(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_corr
+        rules["correlation"] = no_corr
+        r_prec = self._check_alternate_precedence(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_act
+        rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_resp.state, r_prec.state)
+        total_act = (r_resp.num_activations or 0) + (r_prec.num_activations or 0)
+        return self._as_result(None, None, None, total_act or None, state)
+
+    def _check_chain_succession(self, trace: list, constraint: dict, rules: dict,
+                                concept_name: str, completed: bool) -> CheckerResult:
+        """Chain Succession = Chain Response AND Chain Precedence."""
+        orig_act = rules["activation"]
+        orig_corr = rules.get("correlation", "True")
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        r_resp = self._check_chain_response(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_corr
+        rules["correlation"] = no_corr
+        r_prec = self._check_chain_precedence(trace, constraint, rules, concept_name, completed)
+
+        rules["activation"] = orig_act
+        rules["correlation"] = orig_corr
+
+        state = self._combine_states_and(r_resp.state, r_prec.state)
+        total_act = (r_resp.num_activations or 0) + (r_prec.num_activations or 0)
+        return self._as_result(None, None, None, total_act or None, state)
+
+    def _check_not_succession(self, trace: list, constraint: dict, rules: dict,
+                              concept_name: str, completed: bool) -> CheckerResult:
+        """Not Succession = Not Response (if A occurs, B must not follow)."""
+        orig_corr = rules.get("correlation", "True")
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        result = self._check_not_response(trace, constraint, rules, concept_name, completed)
+
+        rules["correlation"] = orig_corr
+        return result
+
+    def _check_not_co_existence(self, trace: list, constraint: dict, rules: dict,
+                                concept_name: str, completed: bool) -> CheckerResult:
+        """Not Co-Existence = mutual exclusion: A and B cannot both occur.
+
+        Implemented directly because sub-checker vacuity handling does not
+        match composite semantics.
+        """
+        act_a, act_b = constraint["activities"]
+        act_cond_a = rules["activation"]
+        act_cond_b = rules.get("correlation", "True")
+        ref_event = trace[0] if trace else None
+
+        a_occurs = False
+        b_occurs = False
+
+        for event in trace:
+            if not a_occurs and event.get(concept_name) == act_a:
+                if self._activation_holds_with_time(event, act_cond_a, rules["time"], ref_event):
+                    a_occurs = True
+            if not b_occurs and event.get(concept_name) == act_b:
+                if self._activation_holds_with_time(event, act_cond_b, rules["time"], ref_event):
+                    b_occurs = True
+            if a_occurs and b_occurs:
+                break
+
+        num_activations = (1 if a_occurs else 0) + (1 if b_occurs else 0)
+
+        if not rules["vacuous_satisfaction"] and num_activations == 0:
+            state = self._state_vacuity_zero(completed)
+        elif a_occurs and b_occurs:
+            state = TraceState.VIOLATED
+        elif not completed:
+            state = TraceState.POSSIBLY_SATISFIED
+        else:
+            state = TraceState.SATISFIED
+
+        return self._as_result(None, None, None, num_activations, state)
+
+    def _check_not_chain_succession(self, trace: list, constraint: dict, rules: dict,
+                                    concept_name: str, completed: bool) -> CheckerResult:
+        """Not Chain Succession = Not Chain Response."""
+        orig_corr = rules.get("correlation", "True")
+        no_corr = self._cond_parser.parse_data_cond("")
+
+        rules["correlation"] = no_corr
+        result = self._check_not_chain_response(trace, constraint, rules, concept_name, completed)
+
+        rules["correlation"] = orig_corr
+        return result
+
     def _build_obligations(self, model: DeclareModel,
                            results: List[CheckerResult]) -> List[tuple[str, tuple[str, ...], bool] | None]:
         obligations: List[tuple[str, tuple[str, ...], bool] | None] = []
@@ -823,6 +991,20 @@ class Z3RuntimeBackend:
                 family, polarity = "chain_precedence", True
             elif template_key == DeclareModelTemplate.NOT_CHAIN_PRECEDENCE.templ_str:
                 family, polarity = "chain_precedence", False
+            elif template_key == DeclareModelTemplate.SUCCESSION.templ_str:
+                family, polarity = "response", True
+            elif template_key == DeclareModelTemplate.NOT_SUCCESSION.templ_str:
+                family, polarity = "response", False
+            elif template_key == DeclareModelTemplate.CO_EXISTENCE.templ_str:
+                family, polarity = "responded_existence", True
+            elif template_key == DeclareModelTemplate.NOT_CO_EXISTENCE.templ_str:
+                family, polarity = "responded_existence", False
+            elif template_key == DeclareModelTemplate.ALTERNATE_SUCCESSION.templ_str:
+                family, polarity = "response", True
+            elif template_key == DeclareModelTemplate.CHAIN_SUCCESSION.templ_str:
+                family, polarity = "chain_response", True
+            elif template_key == DeclareModelTemplate.NOT_CHAIN_SUCCESSION.templ_str:
+                family, polarity = "chain_response", False
 
             if family is None:
                 obligations.append(None)
