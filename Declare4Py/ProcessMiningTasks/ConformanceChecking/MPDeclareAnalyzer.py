@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pdb
 from typing import Dict, Optional
 
 from Declare4Py.D4PyEventLog import D4PyEventLog
@@ -50,12 +49,16 @@ class MPDeclareAnalyzer(AbstractConformanceChecking):
         """
         if self.event_log is None:
             raise RuntimeError("You must load the log before checking the model.")
-        if self.process_model is None:
+        if not isinstance(self.process_model, DeclareModel):
             raise RuntimeError("You must load the DECLARE model before checking the model.")
 
+        concept_name = self.event_log.activity_key or "concept:name"
         log_checkers_results = []
         for trace in self.event_log.get_log():
-            log_checkers_results.append(self._checker.check_trace_conformance(trace, self.process_model,
-                                                                              self.consider_vacuity,
-                                                                              self.event_log.activity_key))
+            log_checkers_results.append(self._checker.check_trace_conformance(
+                trace,
+                self.process_model,
+                self.consider_vacuity,
+                concept_name,
+            ))
         return MPDeclareResultsBrowser(log_checkers_results, self.process_model.serialized_constraints)

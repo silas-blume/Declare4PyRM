@@ -503,53 +503,48 @@ class TestZ3BinaryNegativeTemplates(unittest.TestCase):
 
 
 class TestZ3ShortcutTemplates(unittest.TestCase):
-    """Shortcut templates (Succession, Co-Existence, etc.) fall back to the
-    Python ConstraintChecker.  Several of these templates are not yet
-    implemented in the Python checker, so the Z3 fallback raises an
-    IndexError.  We test both scenarios: templates that work via fallback
-    and templates that are known-unimplemented (expected error)."""
+    """Shortcut templates are evaluated directly by the Z3 runtime backend."""
 
-    def _assert_fallback_crashes_for_unimplemented(self, model_text: str, trace: list[str]):
-        """Verify that an unimplemented shortcut template raises when the
-        Z3 backend falls back to the Python checker."""
+    def _assert_shortcut_is_evaluated(self, model_text: str, trace: list[str]):
         model = build_model(model_text)
         events = [make_event(n, i) for i, n in enumerate(trace)]
         z3_backend = Z3RuntimeBackend(consider_vacuity=False)
-        with self.assertRaises((IndexError, AttributeError)):
-            z3_backend.evaluate_trace(events, model, "concept:name", True)
+        result = z3_backend.evaluate_trace(events, model, "concept:name", True)
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0].state, TraceState)
 
-    def test_succession_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_succession_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nSuccession[A, B] | | |", ["A", "B"],
         )
 
-    def test_co_existence_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_co_existence_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nCo-Existence[A, B] | | |", ["A", "B"],
         )
 
-    def test_alternate_succession_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_alternate_succession_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nAlternate Succession[A, B] | | |", ["A", "B"],
         )
 
-    def test_chain_succession_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_chain_succession_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nChain Succession[A, B] | | |", ["A", "B"],
         )
 
-    def test_not_succession_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_not_succession_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nNot Succession[A, B] | | |", ["A", "B"],
         )
 
-    def test_not_co_existence_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_not_co_existence_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nNot Co-Existence[A, B] | | |", ["A", "B"],
         )
 
-    def test_not_chain_succession_fallback_unimplemented(self):
-        self._assert_fallback_crashes_for_unimplemented(
+    def test_not_chain_succession_is_evaluated(self):
+        self._assert_shortcut_is_evaluated(
             "activity A\nactivity B\nNot Chain Succession[A, B] | | |", ["A", "B"],
         )
 

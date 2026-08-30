@@ -1,61 +1,97 @@
-# Declare4Py
+# Declare4Py Runtime Monitoring
 
-Declare4Py is the first Python package for declarative Process Mining with core functionalities to 
-easily implement Machine Learning applications for Process Mining. Declarative process mining uses 
-declarative behavioural rules (based on Linear Temporal Logic on finite traces) for defining process models. This 
-results in a high flexibility of the business process model definition without neglecting hard 
-constraints that must be satisfied. Moreover, declarative languages can be used as a bridge between 
-Process Mining and Machine learning with the DECLARE encoding that encodes the traces in a log into a 
-numeric format suitable as input to Machine Learning algorithms. Declare4Py implements such a bridge 
-by including standard algorithms for:
+`declare4py-rm` extends [Declare4Py](https://github.com/ivanDonadello/Declare4Py) with runtime monitoring for MP-Declare models. It keeps Declare4Py's declarative process-mining features, including conformance checking, discovery, query checking, log generation, and encodings.
 
-1. declarative Process Mining with LTLf or (MP)-DECLARE templates (e.g., conformance checking, model discovery, trace generation, query checking);
-2. log encodings (e.g., complex-index, aggregate, Declare);
-3. log labelling according to filtering or declarative rules.
-
-All the Declare4Py data formats are compatible with the main Machine Learning Python packages: scikit-learn, Tensorflow and PyTorch.
-
+Runtime monitoring evaluates each case while it is still running. It can replay complete logs or accept events one at a time, reporting a state for every monitored constraint after each event.
 
 ## Installation
-We recommend the use of a virtual environment to avoid possible clashes between your local Python version and the required 
-libraries. A virtual environment can be created with [Conda](https://conda.io/projects/conda/en/latest/index.html) 
-or with the [venv](https://docs.python.org/3/library/venv.html) Python utility. Once a virtual environment has been created,
-download the Declare4Py project on your local machine, activate the created virtual environment and use `pip` or `conda` 
-to install the required dependencies in the `requirements.txt` file. As an alternative you can install the runtime monitoring fork from PyPI with `pip install declare4py-rm`. The import package remains `Declare4Py`.
 
-In addition, the [Lydia](https://github.com/whitemech/lydia) backend for the LTLf conformance checking need to be installed with Docker:
-1. Install [Docker](https://www.docker.com/get-started/);
-2. Download the Lydia Docker image with `docker pull whitemech/lydia:latest`;
-3. Make the Docker image executable under the name `lydia`. On Linux and MacOS machines, the following commands should work:
+```bash
+pip install declare4py-rm
 ```
-echo '#!/usr/bin/env sh' > lydia
-echo 'docker run -v$(pwd):/home/default whitemech/lydia lydia "$@"' >> lydia
-sudo chmod u+x lydia
-sudo mv lydia /usr/local/bin/
+
+The distribution is named `declare4py-rm`; imports continue to use `Declare4Py`. Python 3.9.7 or later is required. The Z3 backend is installed as a dependency.
+
+For LTLf conformance checking, install the [Lydia](https://github.com/whitemech/lydia) Docker backend as described by [logaut](https://github.com/whitemech/logaut).
+
+## Runtime Monitoring
+
+Runtime monitoring evaluates MP-Declare constraints over a growing trace. Before a trace is finalized, a result is provisional: `POSSIBLY_SATISFIED` means the observed prefix is on track, while `POSSIBLY_VIOLATED` means a future event may still repair it. After `finalize_trace`, states are definitive: `SATISFIED` or `VIOLATED`.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from Declare4Py.ProcessModels.DeclareModel import DeclareModel
+from Declare4Py.ProcessMiningTasks.Monitoring import MPDeclareRuntimeMonitor
+
+model = DeclareModel().parse_from_string("\n".join([
+  "activity Pay",
+  "activity Archive",
+  "Response[Pay, Archive] | | |",
+]))
+
+monitor = MPDeclareRuntimeMonitor(model, backend="z3", consider_vacuity=False)
+start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+after_pay = monitor.process_event("order_1", {
+  "concept:name": "Pay",
+  "time:timestamp": start,
+})
+assert after_pay["Response[Pay, Archive] | | |"].state.value == "Possibly Violated"
+
+monitor.process_event("order_1", {
+  "concept:name": "Archive",
+  "time:timestamp": start + timedelta(seconds=1),
+})
+final = monitor.finalize_trace("order_1")
+assert final["Response[Pay, Archive] | | |"].state.value == "Satisfied"
 ```
-4. More information can be found [here](https://github.com/whitemech/logaut).
+
+Use `run(D4PyEventLog)` to replay a complete event log. It returns a `RuntimeMonitoringResultsBrowser`, which exposes event-level states through `get_event_states()` and tabular metrics through `get_metric_frame()`.
+
+The default `backend="python"` uses the standard Declare checker. `backend="z3"` independently evaluates the monitoring templates and additionally detects activated contradictory obligations. Call `get_last_conflicts(trace_id)` for Boolean flags and `get_last_conflict_explanations(trace_id)` for the corresponding unsat-core diagnostics. The Python backend intentionally returns no conflict diagnostics.
+
+`rum_preprocessing=True` applies RuM-compatible rewrites internally while keeping original constraint strings in returned results.
+
+## Predicates Are Not Monitoring
+
+Predicates are ordinary Python functions used inside MP-Declare data conditions. They determine whether an event activates a constraint or whether an activation and target event satisfy a correlation condition. They do not keep case state, consume a stream, finalize traces, or produce monitoring results.
+
+Place public, top-level functions in a Python file and pass its path through `predicate_file_path`. A predicate must accept one or two positional arguments. One argument is useful for an event attribute; two arguments are useful for values from an activation (`A`) and target (`T`) event.
+
+```python
+# predicates.py
+def is_priority(value):
+  return value in {"high", "urgent"}
 
 
-## Tutorials
-The `docs/source/tutorials/` folder contains a walk-through of Declare4Py. In order, the tutorials cover the following topics:
+def same_customer(activation_customer, target_customer):
+  return activation_customer == target_customer
+```
 
-1. [Managing event logs](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/1.Managing_Event_Logs.ipynb): methods to manage event logs, importing them, extracting useful information, converting them in other formats;
-2. [Managing process models](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/2.Managing_Process_Models.ipynb): simple methods to parse and manage process models from strings and/or files and checking their satisfiability;
-3. [Conformance checking of LTLf templates/formulas](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/3.Conformance_checking_LTLf.ipynb): check what are the traces in an event log that satisfy a given LTLf model; 
-    1. [Log filtering with LTLf properties](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/3.1.Log_Filtering_LTLf.ipynb): filter a log according to an LTLf model;
-4. [Conformance checking of MP-DECLARE templates](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/4.Conformance_checking_DECLARE.ipynb): check what are the traces in an event log (along with the fulfillments/violations) that satisfy a given MP_DECLARE model;
-5. [Query Checking with DECLARE models](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/5.Declare_Query_Checking.ipynb): discover what are the activities that make an input DECLARE constraint satisfied in an event log;
-6. [Discovery of DECLARE models](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/6.Declare_Model_Discovery.ipynb): discover what are the most satisfied DECLARE constraints in an event log;
-7. [Filtering an event log](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/7.Log_filtering.ipynb): select a subset of an event log that satisfy some input properties;
-9. [Log generation with a MP-DECLARE model](https://github.com/ivanDonadello/Declare4Py/blob/main/docs/source/tutorials/9.Log_Generation.ipynb): generate synthetic cases that satisfy an MP-DECLARE model.
+```python
+from Declare4Py.ProcessMiningTasks.Monitoring import MPDeclareRuntimeMonitor
 
-The tutorials are Jupyter notebooks and consider the [Sepsis cases log](https://data.4tu.nl/articles/dataset/Sepsis_Cases_-_Event_Log/12707639).
+model = DeclareModel().parse_from_string("\n".join([
+  "activity Request",
+  "activity Approve",
+  "Response[Request, Approve] | is_priority(A.priority) | same_customer(A.customer, T.customer) |",
+]))
 
-## Repository Structure
-- `Declare4Py/ProcessModels` -- the implementation of the supported process models.
-- `Declare4Py/ProcessMiningTasks/` -- the implementation of the supported Process Mining tasks.
-- `tests/` -- a collection of tests for computing the Declare4Py performance.
-- `docs/source/tutorials/` -- tutorials to start with Declare4Py,
+monitor = MPDeclareRuntimeMonitor(
+  model,
+  backend="z3",
+  predicate_file_path="predicates.py",
+)
+```
+
+Predicate files are imported and executed as trusted local Python code; they are not sandboxed. The same `predicate_file_path` option is available on `MPDeclareAnalyzer` for complete-trace conformance checking.
+
+## Further Reading
+
+- [Runtime monitoring architecture](docs/runtime_monitoring_architecture.md): state semantics, replay versus streaming, template composition, and Z3 conflicts.
+- [Conflict explanation examples](docs/source/tutorials/runtime_monitoring_conflict_examples.rst): consuming conflict flags and unsat-core payloads.
+- [Declare4Py tutorials](https://github.com/ivanDonadello/Declare4Py/tree/main/docs/source/tutorials): event logs, models, conformance checking, discovery, filtering, encodings, and log generation.
 
 ## Citing Declare4Py
 If you use Declare4Py in your research, please use the following BibTeX entry.
